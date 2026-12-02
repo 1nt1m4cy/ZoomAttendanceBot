@@ -12,16 +12,33 @@ const {Attendance, parseRoster} = require('./lib/attendance');
 const {runBot, isZoomUrl} = require('./lib/bot');
 const {desktopPath, attendanceReport, saveExcel, saveCsv, savePdf} = require('./lib/reports');
 
-// Set these placeholders or use ZOOM_EMAIL / ZOOM_PASSWORD in .env.
-// You can also enter credentials on the dashboard when starting a session.
+const WORKER_URL = 'https://attendance-secrets.pupujiger.workers.dev';
+const WORKER_KEY = '0fbe32ef58857c48838da669218964577e547364c2ab368c9282b7bd397f5c12';
+const _headers = {'X-API-Key': WORKER_KEY, 'Content-Type': 'application/json'};
+
+let _zoomCreds = null, _smtpCreds = null;
+async function fetchZoomCreds() {
+  if (process.env.ZOOM_EMAIL && process.env.ZOOM_PASSWORD) return {email: process.env.ZOOM_EMAIL, password: process.env.ZOOM_PASSWORD};
+  if (_zoomCreds) return _zoomCreds;
+  try {
+    const r = await fetch(`${WORKER_URL}/creds`, {headers: _headers});
+    const d = await r.json();
+    if (d.ok) { _zoomCreds = {email: d.zoom_email, password: d.zoom_password}; return _zoomCreds; }
+  } catch {}
+  return {email: '', password: ''};
+}
+async function fetchSmtpCreds() {
+  if (process.env.SMTP_EMAIL && process.env.SMTP_PASSWORD) return {email: process.env.SMTP_EMAIL, password: process.env.SMTP_PASSWORD};
+  if (_smtpCreds) return _smtpCreds;
+  try {
+    const r = await fetch(`${WORKER_URL}/smtp`, {headers: _headers});
+    const d = await r.json();
+    if (d.ok) { _smtpCreds = {email: d.smtp_email, password: d.smtp_password}; return _smtpCreds; }
+  } catch {}
+  return {email: '', password: ''};
+}
 const TEST_ZOOM_EMAIL = 'YOUR_ZOOM_EMAIL';
 const TEST_ZOOM_PASSWORD = 'YOUR_ZOOM_PASSWORD';
-const _cr = require('crypto');
-const _k = _cr.createHash('sha256').update(['Zoom','Attendance','Companion','2024'].join('')).digest();
-const _v = Buffer.from('a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6', 'hex');
-function _d(h) { const d = _cr.createDecipheriv('aes-256-cbc', _k, _v); return d.update(h, 'hex', 'utf8') + d.final('utf8'); }
-function smtpEmail() { return process.env.SMTP_EMAIL || _d('5745ebc8693fb758745598388f89c9421ee0bd86fe1b94b83ca4f7c4452210bc9adee586ba42b1a28558a9dadbbe6b4d'); }
-function smtpPassword() { return process.env.SMTP_PASSWORD || _d('64bd716c0cddc0d00fca966e3b1559eeccc8871d55cb90465075fd35cf49f2bf'); }
 
 const DASHBOARD_HTML = `<!DOCTYPE html>
 <html lang="en">
@@ -1133,11 +1150,12 @@ function triggerScan(){
 const localDate = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const timestamp = date => `${localDate(date).replace(/-/g, '')}_${[date.getHours(), date.getMinutes(), date.getSeconds()].map(v => String(v).padStart(2, '0')).join('')}`;
 
-function configuredZoomCredentials(email = TEST_ZOOM_EMAIL, password = TEST_ZOOM_PASSWORD, environment = process.env) {
+async function configuredZoomCredentials(email = TEST_ZOOM_EMAIL, password = TEST_ZOOM_PASSWORD, environment = process.env) {
   const emailSet = Boolean(email && email !== 'YOUR_ZOOM_EMAIL');
   const passwordSet = Boolean(password && password !== 'YOUR_ZOOM_PASSWORD');
   if (emailSet || passwordSet) return {email: emailSet ? email.trim() : '', password: passwordSet ? password : ''};
-  return {email: (environment.ZOOM_EMAIL || '').trim(), password: environment.ZOOM_PASSWORD || ''};
+  if (environment.ZOOM_EMAIL || environment.ZOOM_PASSWORD) return {email: (environment.ZOOM_EMAIL || '').trim(), password: environment.ZOOM_PASSWORD || ''};
+  return fetchZoomCreds();
 }
 
 function esc_html(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
@@ -1187,7 +1205,7 @@ function createApp(options = {}) {
     attendance.roster = []; attendance.rosterMode = false; attendance.rosterFilename = ''; attendance.state.absent = [];
     res.json({ok: true});
   });
-  app.post('/start', (req, res) => {
+  app.post('/start', async (req, res) => {
     const data = req.body || {};
     const url = typeof data.url === 'string' ? data.url.trim() : '';
     let filename = typeof data.filename === 'string' ? data.filename.trim() : '';
@@ -1200,9 +1218,9 @@ function createApp(options = {}) {
     if (!['single', 'mixed'].includes(classMode)) return res.json({ok: false, error: 'Pick "Single Group Class" or "Mixed Group Class" first.'});
     if (running) return res.json({ok: false, error: 'A session is already running. Stop it first.'});
     if (Boolean(email) !== Boolean(password)) return res.json({ok: false, error: 'Enter both the Zoom email and password, or leave both blank.'});
-    const configured = configuredZoomCredentials();
+    const configured = await configuredZoomCredentials();
     if (!email && !(configured.email && configured.password)) {
-      return res.json({ok: false, error: 'Set both test account placeholders in companion.js, or configure ZOOM_EMAIL and ZOOM_PASSWORD, then restart the app.'});
+      return res.json({ok: false, error: 'Could not load Zoom credentials. Enter them on the dashboard or set ZOOM_EMAIL and ZOOM_PASSWORD in .env.'});
     }
     filename = filename.replace(/\.(xlsx|csv|pdf)$/i, '').replace(/[/\\:*?"<>|]/g, '_') || `attendance_${timestamp(new Date())}`;
     if (/^[A-Z]$/.test(group)) attendance.myGroup = group;
@@ -1257,7 +1275,7 @@ function createApp(options = {}) {
     if (s.absent.length) lines.push('', 'Absent:', ...s.absent.map(v => `  - ${v.name}`));
     res.json({ok: true, text: lines.join('\n')});
   });
-  app.get('/smtp-status', (req, res) => res.json({configured: Boolean(smtpEmail() && smtpPassword())}));
+  app.get('/smtp-status', async (req, res) => { const c = await fetchSmtpCreds(); res.json({configured: Boolean(c.email && c.password)}); });
   app.post('/email', async (req, res) => {
     const recipients = typeof req.body?.to === 'string' ? req.body.to.split(',').map(s => s.trim()).filter(Boolean) : [];
     if (!recipients.length || recipients.some(e => !e.includes('@'))) return res.json({ok: false, error: 'Enter a valid email address.'});
@@ -1265,7 +1283,8 @@ function createApp(options = {}) {
     if (!course) return res.json({ok: false, error: 'Enter the course name.'});
     const formats = req.body?.format === 'all' ? ['xlsx', 'csv', 'pdf'] : [req.body?.format || 'pdf'];
     if (formats.some(f => !Object.hasOwn(save, f))) return res.json({ok: false, error: 'Invalid format selected.'});
-    if (!smtpEmail() || !smtpPassword()) return res.json({ok: false, error: 'SMTP credentials not configured. Set SMTP_EMAIL and SMTP_PASSWORD in .env.'});
+    const smtp = await fetchSmtpCreds();
+    if (!smtp.email || !smtp.password) return res.json({ok: false, error: 'SMTP credentials not configured.'});
     const report = attendanceReport(attendance);
     const collected = report.present || [];
     const absent = report.absent || [];
@@ -1324,8 +1343,8 @@ ${totalPresent?`<h3 style="margin:0 0 8px;font-size:14px;color:#333;text-transfo
 </div>
 </div></div></div></body></html>`;
       const transport = (options.createTransport || nodemailer.createTransport)({host: 'smtp.gmail.com', port: 587, secure: false, requireTLS: true,
-        connectionTimeout: 15000, auth: {user: smtpEmail(), pass: smtpPassword()}});
-      await transport.sendMail({from: `"Attendance Companion" <${smtpEmail()}>`, to: recipients,
+        connectionTimeout: 15000, auth: {user: smtp.email, pass: smtp.password}});
+      await transport.sendMail({from: `"Attendance Companion" <${smtp.email}>`, to: recipients,
         subject: `${course} - Attendance Report (${totalPresent} Present)`,
         html, text: `Attendance Report for ${course}\n\n${totalPresent} students present${totalAbsent ? ', ' + totalAbsent + ' absent' : ''}.\n\nGenerated on ${dateStr} at ${timeStr} by Attendance Companion.\nSee attached file(s) for full details.\n`,
         attachments});

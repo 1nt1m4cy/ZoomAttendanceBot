@@ -16,6 +16,8 @@ const {desktopPath, attendanceReport, saveExcel, saveCsv, savePdf} = require('./
 // You can also enter credentials on the dashboard when starting a session.
 const TEST_ZOOM_EMAIL = 'YOUR_ZOOM_EMAIL';
 const TEST_ZOOM_PASSWORD = 'YOUR_ZOOM_PASSWORD';
+function smtpEmail() { return process.env.SMTP_EMAIL || ''; }
+function smtpPassword() { return process.env.SMTP_PASSWORD || ''; }
 
 const DASHBOARD_HTML = `<!DOCTYPE html>
 <html lang="en">
@@ -187,6 +189,10 @@ tr:hover td{background:var(--card-hover)}
 .email-card label{display:block;text-align:left;font-size:.72rem;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}
 .email-card input{width:100%;padding:11px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);font-size:.88rem;outline:none;transition:border .2s;margin-bottom:16px}
 .email-card input:focus{border-color:var(--accent)}
+.format-picker{display:flex;gap:8px;margin-bottom:16px}
+.fmt-btn{flex:1;padding:9px 0;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text2);font-size:.82rem;font-weight:600;cursor:pointer;transition:all .2s}
+.fmt-btn:hover{border-color:var(--accent);color:var(--accent)}
+.fmt-btn.active{background:var(--accent);color:#fff;border-color:var(--accent)}
 .email-actions{display:flex;gap:10px;justify-content:flex-end}
 .email-actions .btn-cancel{padding:9px 20px;background:transparent;border:1px solid var(--border);color:var(--text2);border-radius:var(--radius-sm);font-size:.85rem;cursor:pointer}
 .email-actions .btn-send{padding:9px 24px;background:var(--accent);color:#fff;border:none;border-radius:var(--radius-sm);font-size:.85rem;font-weight:600;cursor:pointer;position:relative;overflow:hidden;z-index:0}
@@ -438,7 +444,7 @@ tr:hover td{background:var(--card-hover)}
       <button type="button" onclick="saveExport('pdf')">PDF (.pdf)</button>
     </div>
   </div>
-  <button class="btn-email" id="btn-email" onclick="openEmailModal()" disabled style="display:none">Email Attendance</button>
+  <button class="btn-email" id="btn-email" onclick="openEmailModal()" disabled>Send Email</button>
 </div>
 
 </div>
@@ -448,10 +454,20 @@ tr:hover td{background:var(--card-hover)}
 <!-- EMAIL MODAL -->
 <div id="email-modal">
   <div class="email-card">
-    <h2>Send Attendance via Email</h2>
-    <p class="esub">The saved attendance file will be sent as an attachment.</p>
+    <h2>Send Attendance Report</h2>
+    <p class="esub">Choose a format and enter the recipient details below.</p>
+    <label>Send As</label>
+    <div class="format-picker" id="format-picker">
+      <button type="button" class="fmt-btn active" data-fmt="pdf" onclick="pickFormat(this)">PDF</button>
+      <button type="button" class="fmt-btn" data-fmt="csv" onclick="pickFormat(this)">CSV</button>
+      <button type="button" class="fmt-btn" data-fmt="xlsx" onclick="pickFormat(this)">Excel</button>
+      <button type="button" class="fmt-btn" data-fmt="all" onclick="pickFormat(this)">All</button>
+    </div>
+    <label>Course Name</label>
+    <input id="email-course" type="text" placeholder="e.g. Data Structures, Introduction to AI">
     <label>Recipient Email(s)</label>
     <input id="email-to" type="text" placeholder="lecturer@university.edu, dept@university.edu">
+    <div id="email-result" style="display:none;margin-bottom:14px;padding:10px 14px;border-radius:8px;font-size:.82rem;font-weight:500"></div>
     <div class="email-actions">
       <button class="btn-cancel" onclick="closeEmailModal()">Cancel</button>
       <button class="btn-send" id="btn-send-email" onclick="sendEmail()">Send</button>
@@ -747,6 +763,7 @@ function applyPhase(p, animate) {
       saveButton.textContent='Save & Export';
       saveButton.removeAttribute('aria-busy');
       document.getElementById('btn-stop').style.display='none';
+      document.getElementById('btn-email').disabled=false;
       if (!document.getElementById('btn-new-session')) {
         const ns = document.createElement('button');
         ns.id = 'btn-new-session';
@@ -861,6 +878,7 @@ function newSession() {
   const save = document.getElementById('btn-save');
   save.disabled = true; save.textContent = 'Save & Export';
   toggleExportMenu(false);
+  document.getElementById('btn-email').disabled = true;
   document.getElementById('timer').textContent = '00:00:00';
   document.getElementById('steps-panel').style.display = '';
   document.getElementById('log-scroll').innerHTML = '';
@@ -900,12 +918,6 @@ function saveExport(format) {
     if(d.ok){
       showToast('Saved to '+d.path,'success');
       window.location.href='/download?format='+encodeURIComponent(format);
-      fetch('/smtp-status').then(r=>r.json()).then(s=>{
-        if(s.configured){
-          const eb=document.getElementById('btn-email');
-          eb.style.display='inline-block';eb.disabled=false;
-        }
-      }).catch(()=>showToast('Could not check email settings.', 'error'));
     } else {
       showToast(d.error||'Save failed','error');
     }
@@ -917,32 +929,54 @@ function saveExport(format) {
   });
 }
 
-function openEmailModal(){document.getElementById('email-modal').classList.add('active');document.getElementById('email-to').focus();}
+let selectedEmailFormat = 'pdf';
+function pickFormat(btn) {
+  document.querySelectorAll('.fmt-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  selectedEmailFormat = btn.getAttribute('data-fmt');
+}
+function openEmailModal(){
+  document.getElementById('email-result').style.display='none';
+  document.getElementById('email-modal').classList.add('active');
+  document.getElementById('email-course').focus();
+}
 function closeEmailModal(){document.getElementById('email-modal').classList.remove('active');}
 
 function sendEmail(){
-  const raw=document.getElementById('email-to').value.trim();
-  const addrs=raw.split(',').map(s=>s.trim()).filter(Boolean);
+  const course = document.getElementById('email-course').value.trim();
+  const raw = document.getElementById('email-to').value.trim();
+  const addrs = raw.split(',').map(s=>s.trim()).filter(Boolean);
+  const result = document.getElementById('email-result');
+  result.style.display='none';
+  if(!course){document.getElementById('email-course').style.borderColor='var(--red)';return;}
+  document.getElementById('email-course').style.borderColor='';
   if(!addrs.length||addrs.some(a=>!a.includes('@'))){document.getElementById('email-to').style.borderColor='var(--red)';return;}
   document.getElementById('email-to').style.borderColor='';
   const btn=document.getElementById('btn-send-email');
   btn.disabled=true;btn.textContent='Sending...';
   btn.classList.add('btn-loading');btn.style.setProperty('--glow-color','var(--accent)');
-  fetch('/email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:raw})})
+  fetch('/email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:raw,format:selectedEmailFormat,course:course})})
   .then(r=>r.json()).then(d=>{
     btn.classList.remove('btn-loading');
+    btn.textContent='Send';btn.disabled=false;
     if(d.ok){
-      showToast('Email sent to '+addrs.join(', '),'success');
-      closeEmailModal();
-      btn.textContent='Send';btn.disabled=false;
+      result.style.display='block';result.style.background='#1a7f5a';result.style.color='#fff';
+      result.textContent='Email sent successfully to '+addrs.join(', ');
+      showToast('Email sent!','success');
     } else {
+      result.style.display='block';result.style.background='#b91c1c';result.style.color='#fff';
+      result.textContent='Failed: '+(d.error||'Unknown error');
       showToast(d.error||'Send failed','error');
-      btn.textContent='Send';btn.disabled=false;
     }
-  }).catch(()=>{btn.classList.remove('btn-loading');showToast('Network error','error');btn.textContent='Send';btn.disabled=false;});
+  }).catch(()=>{btn.classList.remove('btn-loading');btn.textContent='Send';btn.disabled=false;
+    result.style.display='block';result.style.background='#b91c1c';result.style.color='#fff';
+    result.textContent='Network error. Check your connection.';
+    showToast('Network error','error');
+  });
 }
 
 document.getElementById('email-to').addEventListener('keydown',function(e){if(e.key==='Enter')sendEmail();});
+document.getElementById('email-course').addEventListener('keydown',function(e){if(e.key==='Enter')document.getElementById('email-to').focus();});
 document.getElementById('email-modal').addEventListener('click',function(e){if(e.target===this)closeEmailModal();});
 
 function showToast(msg, type) {
@@ -1102,6 +1136,8 @@ function configuredZoomCredentials(email = TEST_ZOOM_EMAIL, password = TEST_ZOOM
   return {email: (environment.ZOOM_EMAIL || '').trim(), password: environment.ZOOM_PASSWORD || ''};
 }
 
+function esc_html(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
 function createApp(options = {}) {
   const app = express(), clients = new Set(), savedPaths = new Map();
   let latestPath = null, running = false;
@@ -1217,18 +1253,79 @@ function createApp(options = {}) {
     if (s.absent.length) lines.push('', 'Absent:', ...s.absent.map(v => `  - ${v.name}`));
     res.json({ok: true, text: lines.join('\n')});
   });
-  app.get('/smtp-status', (req, res) => res.json({configured: Boolean(process.env.SMTP_EMAIL && process.env.SMTP_PASSWORD)}));
+  app.get('/smtp-status', (req, res) => res.json({configured: Boolean(smtpEmail() && smtpPassword())}));
   app.post('/email', async (req, res) => {
     const recipients = typeof req.body?.to === 'string' ? req.body.to.split(',').map(s => s.trim()).filter(Boolean) : [];
     if (!recipients.length || recipients.some(e => !e.includes('@'))) return res.json({ok: false, error: 'Enter a valid email address.'});
-    if (!latestPath || !fs.existsSync(latestPath)) return res.json({ok: false, error: 'Save an attendance file before sending it.'});
-    if (!process.env.SMTP_EMAIL || !process.env.SMTP_PASSWORD) return res.json({ok: false, error: 'SMTP credentials not configured. Set SMTP_EMAIL and SMTP_PASSWORD.'});
+    const course = typeof req.body?.course === 'string' ? req.body.course.trim() : '';
+    if (!course) return res.json({ok: false, error: 'Enter the course name.'});
+    const formats = req.body?.format === 'all' ? ['xlsx', 'csv', 'pdf'] : [req.body?.format || 'pdf'];
+    if (formats.some(f => !Object.hasOwn(save, f))) return res.json({ok: false, error: 'Invalid format selected.'});
+    if (!smtpEmail() || !smtpPassword()) return res.json({ok: false, error: 'SMTP credentials not configured. Set SMTP_EMAIL and SMTP_PASSWORD in .env.'});
+    const report = attendanceReport(attendance);
+    const collected = report.present || [];
+    const absent = report.absent || [];
+    const ignored = report.ignored || [];
+    const totalPresent = collected.length;
+    const totalAbsent = absent.length;
+    const totalIgnored = ignored.length;
+    const groups = [...attendance.groups].sort();
+    const isMixed = attendance.isMixed();
+    const dateStr = new Date().toLocaleDateString('en-US', {weekday:'long',year:'numeric',month:'long',day:'numeric'});
+    const timeStr = new Date().toLocaleTimeString('en-US', {hour:'2-digit',minute:'2-digit'});
     try {
+      const tmpDir = path.join(__dirname, 'tmp');
+      await fsp.mkdir(tmpDir, {recursive: true});
+      const attachments = [];
+      for (const fmt of formats) {
+        const fp = path.join(tmpDir, `attendance_${course.replace(/[^a-zA-Z0-9]/g,'_')}.${fmt}`);
+        await save[fmt](fp, report);
+        attachments.push({filename: path.basename(fp), path: fp});
+      }
+      const e = esc_html;
+      const presentRows = collected.slice(0, 50).map((s, i) =>
+        `<tr style="border-bottom:1px solid #eee"><td style="padding:8px 12px;color:#666">${i+1}</td><td style="padding:8px 12px">${e(s.name)}</td><td style="padding:8px 12px;color:#666">${e(s.student_id||'-')}</td>${isMixed?'<td style="padding:8px 12px;color:#666">'+e(s.group||'-')+'</td>':''}</tr>`
+      ).join('');
+      const moreNote = collected.length > 50 ? `<p style="color:#888;font-size:13px;margin-top:4px">...and ${collected.length - 50} more (see attachment)</p>` : '';
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:0;background:#f4f6f8;font-family:'Segoe UI',Roboto,Arial,sans-serif">
+<div style="max-width:640px;margin:0 auto;padding:24px 16px">
+<div style="background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,0.08)">
+<div style="background:linear-gradient(135deg,#1a73e8,#0d47a1);padding:32px 28px;text-align:center">
+  <h1 style="margin:0;color:#ffffff;font-size:22px;font-weight:700">Attendance Report</h1>
+  <p style="margin:6px 0 0;color:rgba(255,255,255,0.85);font-size:14px">${e(course)}</p>
+</div>
+<div style="padding:28px">
+<p style="color:#333;font-size:15px;line-height:1.6;margin:0 0 20px">
+  During the <strong>${e(course)}</strong> class held on <strong>${dateStr}</strong>, <strong style="color:#1a73e8">${totalPresent} student${totalPresent!==1?'s':''}</strong> ${totalPresent!==1?'were':'was'} present${totalAbsent ? ' and <strong style="color:#c62828">' + totalAbsent + '</strong> ' + (totalAbsent!==1?'were':'was') + ' absent' : ''}.${totalIgnored ? ' ' + totalIgnored + ' participant' + (totalIgnored!==1?'s were':' was') + ' ignored (non-matching names).' : ''}
+</p>
+<div style="display:flex;gap:12px;margin-bottom:24px;text-align:center">
+  <div style="flex:1;background:#e8f5e9;border-radius:8px;padding:16px 12px">
+    <div style="font-size:28px;font-weight:700;color:#2e7d32">${totalPresent}</div>
+    <div style="font-size:11px;color:#558b2f;text-transform:uppercase;letter-spacing:0.5px;margin-top:2px">Present</div>
+  </div>
+  ${totalAbsent?'<div style="flex:1;background:#ffebee;border-radius:8px;padding:16px 12px"><div style="font-size:28px;font-weight:700;color:#c62828">'+totalAbsent+'</div><div style="font-size:11px;color:#b71c1c;text-transform:uppercase;letter-spacing:0.5px;margin-top:2px">Absent</div></div>':''}
+  ${totalIgnored?'<div style="flex:1;background:#fff3e0;border-radius:8px;padding:16px 12px"><div style="font-size:28px;font-weight:700;color:#e65100">'+totalIgnored+'</div><div style="font-size:11px;color:#bf360c;text-transform:uppercase;letter-spacing:0.5px;margin-top:2px">Ignored</div></div>':''}
+</div>
+${groups.length?'<p style="color:#555;font-size:13px;margin:0 0 16px"><strong>Groups detected:</strong> '+groups.join(', ')+'</p>':''}
+${totalPresent?`<h3 style="margin:0 0 8px;font-size:14px;color:#333;text-transform:uppercase;letter-spacing:0.5px">Present Students</h3>
+<div style="border:1px solid #e0e0e0;border-radius:8px;overflow:hidden">
+<table style="width:100%;border-collapse:collapse;font-size:13px">
+<thead><tr style="background:#f5f5f5"><th style="padding:10px 12px;text-align:left;color:#666;font-weight:600">#</th><th style="padding:10px 12px;text-align:left;color:#666;font-weight:600">Name</th><th style="padding:10px 12px;text-align:left;color:#666;font-weight:600">Student ID</th>${isMixed?'<th style="padding:10px 12px;text-align:left;color:#666;font-weight:600">Group</th>':''}</tr></thead>
+<tbody>${presentRows}</tbody>
+</table></div>${moreNote}`:''}
+<div style="margin-top:28px;padding-top:16px;border-top:1px solid #eee">
+  <p style="color:#888;font-size:12px;margin:0;text-align:center">
+    Generated on ${dateStr} at ${timeStr} &bull; Attendance Companion
+  </p>
+</div>
+</div></div></div></body></html>`;
       const transport = (options.createTransport || nodemailer.createTransport)({host: 'smtp.gmail.com', port: 587, secure: false, requireTLS: true,
-        connectionTimeout: 15000, auth: {user: process.env.SMTP_EMAIL, pass: process.env.SMTP_PASSWORD}});
-      await transport.sendMail({from: process.env.SMTP_EMAIL, to: recipients, subject: `Attendance Report - ${attendance.state.filename}`,
-        text: `Attendance report attached: ${path.basename(latestPath)}\n\nGenerated on ${new Date().toLocaleString()} by Attendance Companion.\n`,
-        attachments: [{path: latestPath}]});
+        connectionTimeout: 15000, auth: {user: smtpEmail(), pass: smtpPassword()}});
+      await transport.sendMail({from: `"Attendance Companion" <${smtpEmail()}>`, to: recipients,
+        subject: `${course} - Attendance Report (${totalPresent} Present)`,
+        html, text: `Attendance Report for ${course}\n\n${totalPresent} students present${totalAbsent ? ', ' + totalAbsent + ' absent' : ''}.\n\nGenerated on ${dateStr} at ${timeStr} by Attendance Companion.\nSee attached file(s) for full details.\n`,
+        attachments});
+      for (const a of attachments) fs.unlink(a.path, () => {});
       return res.json({ok: true, message: 'Sent', error: null});
     } catch (error) { return res.json({ok: false, message: null, error: error.message}); }
   });

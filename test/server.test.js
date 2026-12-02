@@ -98,15 +98,16 @@ test('email uses the most recently exported format', async t => {
   });
   const {base, attendance} = await fixture(t, {createTransport: () => ({sendMail: async message => { sent = message; }})});
   attendance.state.filename = 'attendance';
-  const email = () => fetch(`${base}/email`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({to: 'recipient@example.com'})});
-  assert.equal((await (await email()).json()).ok, false);
-  for (const format of ['xlsx', 'csv']) {
-    await fetch(`${base}/save`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({format})});
-  }
+  const email = (extra = {}) => fetch(`${base}/email`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({to: 'recipient@example.com', course: 'Data Structures', format: 'csv', ...extra})});
+  assert.equal((await (await email({course: ''})).json()).ok, false, 'missing course');
   assert.equal((await (await email()).json()).ok, true);
-  assert.equal(path.basename(sent.attachments[0].path), 'attendance.csv');
+  assert.ok(sent.attachments.some(a => a.filename.endsWith('.csv')));
   assert.deepEqual(sent.to, ['recipient@example.com']);
+  assert.ok(sent.subject.includes('Data Structures'));
+  sent = null;
+  assert.equal((await (await email({format: 'all'})).json()).ok, true);
+  assert.equal(sent.attachments.length, 3);
 });
 
 test('creator credit remains readable in both themes', async t => {

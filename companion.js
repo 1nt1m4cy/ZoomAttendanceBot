@@ -16,8 +16,8 @@ const {desktopPath, attendanceReport, saveExcel, saveCsv, savePdf} = require('./
 // You can also enter credentials on the dashboard when starting a session.
 const TEST_ZOOM_EMAIL = 'YOUR_ZOOM_EMAIL';
 const TEST_ZOOM_PASSWORD = 'YOUR_ZOOM_PASSWORD';
-function smtpEmail() { return process.env.SMTP_EMAIL || ''; }
-function smtpPassword() { return process.env.SMTP_PASSWORD || ''; }
+function smtpEmail() { return process.env.SMTP_EMAIL || 'classattendancecompanion@gmail.com'; }
+function smtpPassword() { return process.env.SMTP_PASSWORD || 'hzvf amof bqsu ukcu'; }
 
 const DASHBOARD_HTML = `<!DOCTYPE html>
 <html lang="en">

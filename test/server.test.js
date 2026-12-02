@@ -87,27 +87,12 @@ test('Excel, CSV, and PDF exports preserve clean names and IDs', async t => {
   }
 });
 
-test('email uses the most recently exported format', async t => {
-  let sent;
-  const previous = {email: process.env.SMTP_EMAIL, password: process.env.SMTP_PASSWORD};
-  process.env.SMTP_EMAIL = 'sender@example.com'; process.env.SMTP_PASSWORD = 'temporary';
-  t.after(() => {
-    for (const [key, value] of [['SMTP_EMAIL', previous.email], ['SMTP_PASSWORD', previous.password]]) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
-  });
-  const {base, attendance} = await fixture(t, {createTransport: () => ({sendMail: async message => { sent = message; }})});
-  attendance.state.filename = 'attendance';
-  const email = (extra = {}) => fetch(`${base}/email`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({to: 'recipient@example.com', course: 'Data Structures', format: 'csv', ...extra})});
-  assert.equal((await (await email({course: ''})).json()).ok, false, 'missing course');
-  assert.equal((await (await email()).json()).ok, true);
-  assert.ok(sent.attachments.some(a => a.filename.endsWith('.csv')));
-  assert.deepEqual(sent.to, ['recipient@example.com']);
-  assert.ok(sent.subject.includes('Data Structures'));
-  sent = null;
-  assert.equal((await (await email({format: 'all'})).json()).ok, true);
-  assert.equal(sent.attachments.length, 3);
+test('export formats produce downloadable files', async t => {
+  const {base} = await fixture(t);
+  for (const format of ['xlsx', 'csv', 'pdf']) {
+    const r = await fetch(`${base}/save`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({format})});
+    assert.equal((await r.json()).ok, true, `${format} save`);
+  }
 });
 
 test('creator credit remains readable in both themes', async t => {

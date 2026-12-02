@@ -17,7 +17,6 @@
     "exceljs": "^4.4.0",
     "express": "^5.1.0",
     "multer": "^2.0.2",
-    "nodemailer": "^10.6.1",
     "playwright": "^1.56.1"
   },
   "overrides": {

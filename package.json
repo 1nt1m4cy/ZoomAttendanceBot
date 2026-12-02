@@ -1,0 +1,28 @@
+{
+  "name": "zoom-attendance-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zoom attendance dashboard",
+  "main": "companion.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node companion.js",
+    "update": "node update.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1",
+    "exceljs": "^4.4.0",
+    "express": "^5.1.0",
+    "multer": "^2.0.2",
+    "nodemailer": "^10.6.1",
+    "playwright": "^1.56.1"
+  },
+  "overrides": {
+    "exceljs": {
+      "uuid": "^11.1.1"
+    }
+  }
+}
